@@ -1096,32 +1096,6 @@ pub fn createTextureFromSurface(renderer: *Renderer, surface: *Surface) Error!*T
 }
 extern fn SDL_CreateTextureFromSurface(renderer: *Renderer, surface: *Surface) ?*Texture;
 
-/// Allocate a new RGB surface with with a specific pixel format and existing pixel data.
-pub fn createRGBSurfaceWithFormatFrom(
-    pixels: *anyopaque,
-    width: c_int,
-    height: c_int,
-    depth: c_int,
-    pitch: c_int,
-    format: PixelFormatEnum,
-) Error!*Surface {
-    return SDL_CreateRGBSurfaceWithFormatFrom(pixels, width, height, depth, pitch, format) orelse makeError();
-}
-extern fn SDL_CreateRGBSurfaceWithFormatFrom(
-    pixels: *anyopaque,
-    width: c_int,
-    height: c_int,
-    depth: c_int,
-    pitch: c_int,
-    format: PixelFormatEnum,
-) ?*Surface;
-
-pub fn loadBMP_RW(src: *anyopaque, freesrc: c_int) Error!*Surface {
-    return SDL_LoadBMP_RW(src, freesrc) orelse makeError();
-}
-
-extern fn SDL_LoadBMP_RW(src: *anyopaque, freesrc: c_int) ?*Surface;
-
 /// Get information about a rendering context.
 pub fn getRendererInfo(r: *const Renderer) Error!RendererInfo {
     var result: RendererInfo = undefined;
@@ -1414,12 +1388,48 @@ const FPoint = extern struct { x: f32, y: f32 };
 // Surface Creation and Simple Drawing (SDL_surface.h)
 //
 //--------------------------------------------------------------------------------------------------
+pub const SurfaceFlags = packed struct(u32) {
+    /// Surface uses preallocated memory
+    prealloc: bool = false,
+
+    /// Surface is RLE encoded
+    rleaccel: bool = false,
+
+    /// Surface is referenced internally
+    dontfree: bool = false,
+
+    /// Surface uses aligned memory
+    simd_aligned: bool = false,
+
+    /// DO NOT WRITE
+    _: u28 = 0,
+
+    /// Just here for compatibility
+    pub const swsurface: SurfaceFlags = .{
+        .prealloc = false,
+        .rleaccel = false,
+        .dontfree = false,
+        .simd_aligned = false,
+    };
+
+    // confirmation that memory layout is correct
+    comptime {
+        assert(@backingInt(SurfaceFlags.swsurface) == 0x00000000);
+        assert(@backingInt(SurfaceFlags{ .prealloc = true }) == 0x00000001);
+        assert(@backingInt(SurfaceFlags{ .rleaccel = true }) == 0x00000002);
+        assert(@backingInt(SurfaceFlags{ .dontfree = true }) == 0x00000004);
+        assert(@backingInt(SurfaceFlags{ .simd_aligned = true }) == 0x00000008);
+    }
+};
+
 pub const Surface = extern struct {
     /// Read-only
-    flags: u32,
+    flags: SurfaceFlags,
 
     /// Read-only
-    format: ?*PixelFormatEnum,
+    format: ?*anyopaque,
+    // TODO: not really opaque, has type defined at
+    // https://wiki.libsdl.org/SDL2/SDL_PixelFormat
 
     /// Read-only
     w: c_int,
@@ -1434,7 +1444,7 @@ pub const Surface = extern struct {
     pixels: ?*anyopaque,
 
     /// Application data associated with the surface (Read-write)
-    userdate: ?*anyopaque,
+    userdata: ?*anyopaque,
 
     /// information needed for surfaces requiring locks (Read-only)
     locked: c_int,
@@ -1451,17 +1461,168 @@ pub const Surface = extern struct {
     /// Reference count -- used when freeing surface (Read-mostly)
     refcount: c_int,
 
-    pub const blendMode = surfaceBlendMode;
+    // creation
+    pub const createRgb = createRGBSurface;
+    pub const createRgbWithFormat = createRGBSurfaceWithFormat;
+    pub const createRgbFrom = createRGBSurfaceFrom;
+    pub const createRgbWithFormatFrom = createRGBSurfaceWithFormatFrom;
+    pub const loadBmpRw = loadBMP_RW;
+    pub const loadBmp = loadBMP;
 
     pub const free = freeSurface;
+
+    // creation from existing
+    pub const duplicate = duplicateSurface;
+    pub const convertFormat = convertSurfaceFormat;
+
+    // locking
+    pub const mustLock = mustLockSurface;
+    pub const lock = lockSurface;
+    pub const unlock = unlockSurface;
+
+    // export
+    pub const saveBmpRw = saveBMP_RW;
+    pub const saveBmp = saveBMP;
+
+    // color key (transparency value)
+    pub const setColorKey = setSurfaceColorKey;
+    pub const hasColorKey = hasSurfaceColorKey;
+    pub const getColorKey = getSurfaceColorKey;
+
+    // blend mode during blitting
+    pub const setBlendMode = setSurfaceBlendMode;
+    pub const getBlendMode = getSurfaceBlendMode;
+
+    // clip region during blitting
+    pub const setClipRect = setSurfaceClipRect;
+    pub const getClipRect = getSurfaceClipRect;
+
+    // write
+    pub const fillRect = surfaceFillRect;
+    pub const fillRects = surfaceFillRects;
     pub const blit = blitSurface;
+    pub const upperBlit = upperBlitSurface;
+    pub const blitScaled = blitSurfaceScaled;
+    pub const upperBlitScaled = upperBlitSurfaceScaled;
 };
 
-/// Set the blend mode used for blit operations.
-pub fn surfaceBlendMode(surface: *Surface, blendMode: BlendMode) bool {
-    return SDL_SetSurfaceBlendMode(surface, blendMode);
+/// Allocate a new RGB surface.
+pub fn createRGBSurface(
+    width: c_int,
+    height: c_int,
+    depth: c_int,
+    r_mask: u32,
+    g_mask: u32,
+    b_mask: u32,
+    a_mask: u32,
+) Error!*Surface {
+    return SDL_CreateRGBSurface(
+        0, // flags are unused and must be zero
+        width,
+        height,
+        depth,
+        r_mask,
+        g_mask,
+        b_mask,
+        a_mask,
+    ) orelse makeError();
 }
-extern fn SDL_SetSurfaceBlendMode(*Surface, BlendMode) bool;
+extern fn SDL_CreateRGBSurface(
+    flags: u32,
+    width: c_int,
+    height: c_int,
+    depth: c_int,
+    r_mask: u32,
+    g_mask: u32,
+    b_mask: u32,
+    a_mask: u32,
+) ?*Surface;
+
+/// Allocate a new RGB surface with a specific pixel format.
+pub fn createRGBSurfaceWithFormat(
+    width: c_int,
+    height: c_int,
+    depth: c_int,
+    format: PixelFormatEnum,
+) Error!*Surface {
+    return SDL_CreateRGBSurfaceWithFormat(
+        0,
+        width,
+        height,
+        depth,
+        format,
+    ) orelse makeError();
+}
+extern fn SDL_CreateRGBSurfaceWithFormat(
+    flags: u32,
+    width: c_int,
+    height: c_int,
+    depth: c_int,
+    format: PixelFormatEnum,
+) ?*Surface;
+
+/// Allocate a new RGB surface with existing pixel data.
+pub fn createRGBSurfaceFrom(
+    pixels: *anyopaque,
+    width: c_int,
+    height: c_int,
+    depth: c_int,
+    pitch: c_int,
+    r_mask: u32,
+    g_mask: u32,
+    b_mask: u32,
+    a_mask: u32,
+) Error!*Surface {
+    return SDL_CreateRGBSurfaceFrom(
+        pixels,
+        width,
+        height,
+        depth,
+        pitch,
+        r_mask,
+        g_mask,
+        b_mask,
+        a_mask,
+    ) orelse makeError();
+}
+extern fn SDL_CreateRGBSurfaceFrom(
+    pixels: *anyopaque,
+    width: c_int,
+    height: c_int,
+    depth: c_int,
+    pitch: c_int,
+    r_mask: u32,
+    g_mask: u32,
+    b_mask: u32,
+    a_mask: u32,
+) ?*Surface;
+
+/// Allocate a new RGB surface with with a specific pixel format and existing pixel data.
+pub fn createRGBSurfaceWithFormatFrom(
+    pixels: *anyopaque,
+    width: c_int,
+    height: c_int,
+    depth: c_int,
+    pitch: c_int,
+    format: PixelFormatEnum,
+) Error!*Surface {
+    return SDL_CreateRGBSurfaceWithFormatFrom(
+        pixels,
+        width,
+        height,
+        depth,
+        pitch,
+        format,
+    ) orelse makeError();
+}
+extern fn SDL_CreateRGBSurfaceWithFormatFrom(
+    pixels: *anyopaque,
+    width: c_int,
+    height: c_int,
+    depth: c_int,
+    pitch: c_int,
+    format: PixelFormatEnum,
+) ?*Surface;
 
 /// Free an RGB surface.
 pub fn freeSurface(surface: *Surface) void {
@@ -1469,26 +1630,215 @@ pub fn freeSurface(surface: *Surface) void {
 }
 extern fn SDL_FreeSurface(*Surface) void;
 
-/// Performs a fast blit from the source surface to the destination surface.
-pub fn blitSurface(
+/// Evaluates to true if the surface needs to be locked before access.
+pub fn mustLockSurface(surface: *const Surface) bool {
+    // implementation of SDL_MUSTLOCK macro
+    return surface.flags.rleaccel;
+}
+
+/// Set up a surface for directly accessing the pixels.
+pub fn lockSurface(surface: *Surface) Error!void {
+    if (SDL_LockSurface(surface) != 0) return makeError();
+}
+extern fn SDL_LockSurface(surface: *Surface) c_int;
+
+/// Release a surface after directly accessing the pixels.
+pub fn unlockSurface(surface: *Surface) void {
+    SDL_UnlockSurface(surface);
+}
+extern fn SDL_UnlockSurface(surface: *Surface) void;
+
+/// Load a BMP image from a seekable SDL data stream.
+pub fn loadBMP_RW(src: *anyopaque, freesrc: c_int) Error!*Surface {
+    return SDL_LoadBMP_RW(src, freesrc) orelse makeError();
+}
+extern fn SDL_LoadBMP_RW(src: *anyopaque, freesrc: c_int) ?*Surface;
+
+/// Load a BMP image from a file.
+pub fn loadBMP(file: [:0]const u8) Error!*Surface {
+    // implementation of SDL_LoadBMP macro
+    const rw_ops = try rwFromFile(file, "rb");
+    // no need to defer cleanup of rw_ops, loadBMP_RW frees it
+    return loadBMP_RW(rw_ops, 1);
+}
+
+/// Save a surface to a seekable SDL data stream in BMP format.
+pub fn saveBMP_RW(surface: *Surface, dst: *anyopaque, freedst: c_int) Error!void {
+    if (SDL_SaveBMP_RW(surface, dst, freedst) != 0) return makeError();
+}
+extern fn SDL_SaveBMP_RW(surface: *Surface, dst: *anyopaque, freedst: c_int) c_int;
+
+/// Save a surface to a file.
+pub fn saveBMP(surface: *Surface, file: [:0]const u8) Error!void {
+    // implementation of SDL_SaveBMP macro
+    const rw_ops = try rwFromFile(file, "wb");
+    // no need to defer cleanup of rw_ops, saveBMP_RW frees it
+    return saveBMP_RW(surface, rw_ops, 1);
+}
+
+/// Set the color key (transparent pixel) in a surface.
+pub fn setSurfaceColorKey(
+    surface: *Surface,
+    flag: enum { enable, disable },
+    key: u32,
+) Error!void {
+    const bool_flag = switch (flag) {
+        .enable => True,
+        .disable => False,
+    };
+    if (SDL_SetColorKey(surface, bool_flag, key) != 0) return makeError();
+}
+extern fn SDL_SetColorKey(surface: *Surface, flag: c_int, key: u32) c_int;
+
+/// Returns whether the surface has a color key.
+pub fn hasSurfaceColorKey(surface: *Surface) bool {
+    return switch (SDL_HasColorKey(surface)) {
+        True => true,
+        False => false,
+        else => unreachable,
+    };
+}
+extern fn SDL_HasColorKey(surface: *Surface) Bool;
+
+/// Get the color key (transparent pixel) for a surface.
+pub fn getSurfaceColorKey(surface: *Surface, key: *u32) Error!void {
+    if (SDL_GetColorKey(surface, key) != 0) return makeError();
+}
+extern fn SDL_GetColorKey(surface: *Surface, key: *u32) c_int;
+
+/// Set the blend mode used for blit operations.
+pub fn setSurfaceBlendMode(surface: *Surface, blend_mode: BlendMode) Error!void {
+    if (SDL_SetSurfaceBlendMode(surface, blend_mode) != 0) return makeError();
+}
+extern fn SDL_SetSurfaceBlendMode(surface: *Surface, blend_mode: BlendMode) c_int;
+
+/// Get the blend mode used for blit operations.
+pub fn getSurfaceBlendMode(surface: *Surface, blend_mode: *BlendMode) Error!void {
+    if (SDL_GetSurfaceBlendMode(surface, blend_mode) != 0) return makeError();
+}
+extern fn SDL_GetSurfaceBlendMode(surface: *Surface, blend_mode: *BlendMode) c_int;
+
+/// Set the clipping rectangle for a surface.
+/// Returns true if the rectangle intersects the surface,
+/// otherwise false and blits will be completely clipped.
+pub fn setSurfaceClipRect(surface: *Surface, rect: ?*const Rect) bool {
+    return switch (SDL_SetClipRect(surface, rect)) {
+        True => true,
+        False => false,
+        else => unreachable,
+    };
+}
+extern fn SDL_SetClipRect(surface: *Surface, rect: ?*const Rect) Bool;
+
+/// Get the clipping rectangle for a surface.
+pub fn getSurfaceClipRect(surface: *Surface, rect: *Rect) void {
+    SDL_GetClipRect(surface, rect);
+}
+extern fn SDL_GetClipRect(surface: *Surface, rect: *Rect) void;
+
+/// Creates a new surface identical to the existing surface.
+pub fn duplicateSurface(surface: *Surface) Error!*Surface {
+    return SDL_DuplicateSurface(surface) orelse makeError();
+}
+extern fn SDL_DuplicateSurface(surface: *Surface) ?*Surface;
+
+/// Copy an existing surface to a new surface of the specified format enum.
+pub fn convertSurfaceFormat(
     src_surface: *Surface,
-    src_rect: ?*const Rect,
-    dest_surface: *Surface,
-    dest_rect: ?*const Rect,
-) !void {
-    if (SDL_BlitSurface(
+    pixel_format: PixelFormatEnum,
+) Error!*Surface {
+    return SDL_ConvertSurfaceFormat(
         src_surface,
-        src_rect,
-        dest_surface,
-        dest_rect,
+        pixel_format,
+        0, // flags are leftover from SDL 1.2's API and should be zero
+    ) orelse makeError();
+}
+extern fn SDL_ConvertSurfaceFormat(
+    src_surface: *Surface,
+    pixel_format: PixelFormatEnum,
+    flags: u32,
+) ?*Surface;
+
+/// Perform a fast fill of a rectangle with a specific color.
+pub fn surfaceFillRect(
+    dst_surface: *Surface,
+    rect: ?*const Rect,
+    color: u32,
+) Error!void {
+    if (SDL_FillRect(dst_surface, rect, color) != 0) return makeError();
+}
+extern fn SDL_FillRect(
+    dst_surface: *Surface,
+    rect: ?*const Rect,
+    color: u32,
+) c_int;
+
+/// Perform a fast fill of a set of rectangles with a specific color.
+pub fn surfaceFillRects(
+    dst_surface: *Surface,
+    rects: []const Rect,
+    color: u32,
+) Error!void {
+    if (SDL_FillRects(
+        dst_surface,
+        rects.ptr,
+        @intCast(rects.len),
+        color,
     ) != 0) return makeError();
 }
+extern fn SDL_FillRects(
+    dst_surface: *Surface,
+    rects: [*c]const Rect,
+    count: c_int,
+    color: u32,
+) c_int;
+
+pub const blitSurface = upperBlitSurface;
 const SDL_BlitSurface = SDL_UpperBlit;
+
+/// Perform a fast blit from the source surface to the destination surface.
+pub fn upperBlitSurface(
+    src_surface: *Surface,
+    src_rect: ?*const Rect,
+    dst_surface: *Surface,
+    dst_rect: ?*const Rect,
+) Error!void {
+    if (SDL_UpperBlit(
+        src_surface,
+        src_rect,
+        dst_surface,
+        dst_rect,
+    ) != 0) return makeError();
+}
 extern fn SDL_UpperBlit(
     src_surface: *Surface,
     src_rect: ?*const Rect,
-    dest_surface: *Surface,
-    dest_rect: ?*const Rect,
+    dst_surface: *Surface,
+    dst_rect: ?*const Rect,
+) c_int;
+
+pub const blitSurfaceScaled = upperBlitSurfaceScaled;
+const SDL_BlitScaled = SDL_UpperBlitScaled;
+
+/// Perform a scaled surface copy to a destination surface.
+pub fn upperBlitSurfaceScaled(
+    src_surface: *Surface,
+    src_rect: ?*const Rect,
+    dst_surface: *Surface,
+    dst_rect: ?*const Rect,
+) Error!void {
+    if (SDL_UpperBlitScaled(
+        src_surface,
+        src_rect,
+        dst_surface,
+        dst_rect,
+    ) != 0) return makeError();
+}
+extern fn SDL_UpperBlitScaled(
+    src_surface: *Surface,
+    src_rect: ?*const Rect,
+    dst_surface: *Surface,
+    dst_rect: ?*const Rect,
 ) c_int;
 
 //--------------------------------------------------------------------------------------------------
@@ -2743,7 +3093,6 @@ extern fn SDL_GetPrefPath(org: [*c]const u8, app: [*c]const u8) [*c]const u8;
 // File I/O Abstraction (SDL_rwops.h)
 //
 //--------------------------------------------------------------------------------------------------
-
 pub fn rwClose(context: *anyopaque) void {
     _ = SDL_RWclose(context);
 }
@@ -2752,21 +3101,16 @@ extern fn SDL_RWclose(context: *anyopaque) c_int;
 pub fn rwFromConstMem(mem: []const u8) !*anyopaque {
     return SDL_RWFromConstMem(mem.ptr, @intCast(mem.len));
 }
-
 extern fn SDL_RWFromConstMem(mem: [*c]const u8, size: c_int) *anyopaque;
 
-pub fn rwFromFile(file: []const u8, mode: []const u8) !*anyopaque {
-    const rw = SDL_RWFromFile(file.ptr, mode.ptr);
-    if (rw == null) return makeError();
-    return rw.?;
+pub fn rwFromFile(file: [:0]const u8, mode: [:0]const u8) !*anyopaque {
+    return SDL_RWFromFile(file.ptr, mode.ptr) orelse makeError();
 }
-
 extern fn SDL_RWFromFile(file: [*c]const u8, mode: [*c]const u8) ?*anyopaque;
 
 pub fn rwRead(context: *anyopaque, buffer: []u8) usize {
     return SDL_RWread(context, buffer.ptr, @sizeOf(u8), buffer.len);
 }
-
 extern fn SDL_RWread(context: *anyopaque, ptr: [*c]u8, size: usize, maxnum: usize) usize;
 
 pub fn rwSize(context: *anyopaque) !usize {
@@ -2774,7 +3118,6 @@ pub fn rwSize(context: *anyopaque) !usize {
     if (result < 0) return makeError();
     return @intCast(result);
 }
-
 extern fn SDL_RWsize(context: *anyopaque) i64;
 
 //--------------------------------------------------------------------------------------------------
